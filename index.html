@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Jogo de Carro estilo Car Parking - R35</title>
+<style>
+  body { margin: 0; overflow: hidden; background: #222; }
+  #infoPanel {
+    position: absolute; top: 10px; left: 10px; color: white; font-family: monospace;
+    background: rgba(0,0,0,0.6); padding: 10px; border-radius: 5px;
+    width: 200px;
+  }
+  #steeringWheel {
+    position: absolute; bottom: 20px; right: 20px;
+    width: 150px; height: 150px;
+    border: 3px solid white;
+    border-radius: 50%;
+    background: url('https://cdn-icons-png.flaticon.com/512/96/96269.png') no-repeat center/contain;
+    transform-origin: center center;
+  }
+</style>
+</head>
+<body>
+<div id="infoPanel">
+  <div>Velocidade: <span id="speed">0</span> km/h</div>
+  <div>Marcha: <span id="gear">N</span></div>
+  <div>RPM: <span id="rpm">0</span></div>
+  <div>Dinheiro: $<span id="money">10000</span></div>
+  <div>Tração: <span id="traction">4x4</span></div>
+</div>
+<div id="steeringWheel"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.152.2/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.152.2/examples/js/loaders/GLTFLoader.js"></script>
+
+<script>
+  // Setup básico da cena Three.js
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+  const renderer = new THREE.WebGLRenderer({antialias:true});
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  document.body.appendChild(renderer.domElement);
+
+  // Luz ambiente
+  const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+  scene.add(ambientLight);
+
+  // Luz direcional
+  const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
+  directionalLight.position.set(5, 10, 7);
+  scene.add(directionalLight);
+
+  // Plano (chão)
+  const floorGeometry = new THREE.PlaneGeometry(1000, 1000);
+  const floorMaterial = new THREE.MeshStandardMaterial({color: 0x444444});
+  const floor = new THREE.Mesh(floorGeometry, floorMaterial);
+  floor.rotation.x = -Math.PI / 2;
+  scene.add(floor);
+
+  // Variáveis do carro
+  let car, mixer;
+  let velocity = 0;
+  let maxSpeed = 150; // km/h
+  let acceleration = 0.2;
+  let deceleration = 0.1;
+  let brakeDeceleration = 0.5;
+  let steeringAngle = 0;
+  let maxSteering = 0.5; // radianos aprox 28º
+  let gear = 0; // -1 ré, 0 neutro, 1-6 marchas
+  let rpm = 0;
+  let money = 10000;
+  let traction = "4x4";
+
+  // UI elementos
+  const speedUI = document.getElementById("speed");
+  const gearUI = document.getElementById("gear");
+  const rpmUI = document.getElementById("rpm");
+  const moneyUI = document.getElementById("money");
+  const tractionUI = document.getElementById("traction");
+  const steeringWheel = document.getElementById("steeringWheel");
+
+  // Carregando modelo do carro (use um glTF simples para teste)
+  const loader = new THREE.GLTFLoader();
+  loader.load('https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Models/master/2.0/Car/glTF/Car.gltf', function(gltf) {
+    car = gltf.scene;
+    car.scale.set(0.01, 0.01, 0.01);
+    scene.add(car);
+    // Posicionar câmera dentro do carro (aprox no cockpit)
+    camera.position.set(0, 1.2, 0);
+    car.add(camera);
+    camera.position.set(0, 1.5, 0.5); // ajuste
+    animate();
+  }, undefined, function(error) {
+    console.error(error);
+  });
+
+  // Controle do teclado
+  const keys = {
+    forward: false,
+    backward: false,
+    left: false,
+    right: false,
+    clutch: false,
+    gearUp: false,
+    gearDown: false
+  };
+
+  window.addEventListener('keydown', (e) => {
+    switch(e.key.toLowerCase()) {
+      case 'w': keys.forward = true; break;
+      case 's': keys.backward = true; break;
+      case 'a': keys.left = true; break;
+      case 'd': keys.right = true; break;
+      case 'k': keys.clutch = true; break;
+      case 'l': keys.gearUp = true; break;
+      case 'j': keys.gearDown = true; break;
+    }
+  });
+
+  window.addEventListener('keyup', (e) => {
+    switch(e.key.toLowerCase()) {
+      case 'w': keys.forward = false; break;
+      case 's': keys.backward = false; break;
+      case 'a': keys.left = false; break;
+      case 'd': keys.right = false; break;
+      case 'k': keys.clutch = false; break;
+      case 'l': keys.gearUp = false; break;
+      case 'j': keys.gearDown = false; break;
+    }
+  });
+
+  function updateControls() {
+    // Controle de aceleração
+    if(keys.forward && gear > 0) {
+      velocity += acceleration;
+      if(velocity > maxSpeed) velocity = maxSpeed;
+    } else if(keys.backward && gear === -1) {
+      velocity -= acceleration;
+      if(velocity < -30) velocity = -30;
+    } else {
+      // desacelerar naturalmente
+      if(velocity > 0) {
+        velocity -= deceleration;
+        if(velocity < 0) velocity = 0;
+      } else if(velocity < 0) {
+        velocity += deceleration;
+        if(velocity > 0) velocity = 0;
+      }
+    }
+
+    // Frenagem (quando soltar W e apertar S)
+    if(keys.backward && gear !== -1) {
+      velocity -= brakeDeceleration;
+      if(velocity < 0) velocity = 0;
+    }
+
+    // Direção
+    if(keys.left) {
+      steeringAngle = Math.min(steeringAngle + 0.03, maxSteering);
+    } else if(keys.right) {
+      steeringAngle = Math.max(steeringAngle - 0.03, -maxSteering);
+    } else {
+      // Voltar volante para centro
+      if(steeringAngle > 0) steeringAngle -= 0.02;
+      else if(steeringAngle < 0) steeringAngle += 0.02;
+    }
+
+    // Troca de marcha manual
+    if(keys.gearUp) {
+      if(keys.clutch && gear < 6) gear++;
+      keys.gearUp = false; // para não aumentar várias vezes por frame
+    }
+    if(keys.gearDown) {
+      if(keys.clutch && gear > -1) gear--;
+      keys.gearDown = false;
+    }
+
+    // RPM simulado (simples)
+    rpm = Math.min(velocity * 40, 7000);
+  }
+
+  function animate() {
+    requestAnimationFrame(animate);
+
+    if(!car) return;
+
+    updateControls();
+
+    // Movimentar carro para frente baseado na velocidade e direção
+    const forward = new THREE.Vector3(0, 0, -1);
+    forward.applyQuaternion(car.quaternion);
+    car.position.addScaledVector(forward, velocity * 0.02);
+
+    // Rotacionar o carro baseado no volante e velocidade
+    if(velocity !== 0) {
+      let turn = steeringAngle * velocity * 0.0005;
+      car.rotation.y += turn;
+    }
+
+    // Atualiza UI
+    speedUI.textContent = Math.abs(Math.round(velocity));
+    gearUI.textContent = gear === 0 ? 'N' : gear === -1 ? 'R' : gear;
+    rpmUI.textContent = Math.round(rpm);
+    moneyUI.textContent = money;
+    tractionUI.textContent = traction;
+
+    // Volante visual gira conforme a direção
+    steeringWheel.style.transform = `rotate(${steeringAngle * -60}deg)`;
+
+    renderer.render(scene, camera);
+  }
+
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth/window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+</script>
+</body>
+</html>
